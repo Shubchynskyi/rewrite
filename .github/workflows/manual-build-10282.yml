@@ -7,7 +7,7 @@ on:
         description: Full build or one specific failed Gradle task
         type: string
         required: true
-        default: build
+        default: :rewrite-gradle:build
       test:
         description: Exact test selector for a targeted JVM test retry
         type: string
@@ -36,7 +36,7 @@ jobs:
           if [[ "$GRADLE_TASK" == build ]]; then
             [[ -z "$TEST_SELECTOR" ]]
           else
-            [[ "$GRADLE_TASK" =~ ^:rewrite-[a-zA-Z0-9-]+(:[a-zA-Z0-9-]+)*:(test|compatibilityTest|integTest|recipeCsvValidate|recipeCsvValidateContent|recipeCsvValidateCompleteness|javadoc|assemble|check|compileJava|compileTestJava|licenseMain|licenseTest|goTest|csharpTest|npmTestTypeScript|npmTestJava)$ ]]
+            [[ "$GRADLE_TASK" =~ ^:rewrite-[a-zA-Z0-9-]+(:[a-zA-Z0-9-]+)*:(build|test|compatibilityTest|integTest|recipeCsvValidate|recipeCsvValidateContent|recipeCsvValidateCompleteness|javadoc|assemble|check|compileJava|compileTestJava|licenseMain|licenseTest|goTest|csharpTest|npmTestTypeScript|npmTestJava)$ ]]
           fi
           df -h "$GITHUB_WORKSPACE"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
@@ -66,6 +66,16 @@ jobs:
           cat > "$RUNNER_TEMP/toolchains.gradle" <<'GRADLE'
           import org.gradle.api.plugins.JavaPluginExtension
           import org.gradle.jvm.toolchain.JavaLanguageVersion
+          gradle.settingsEvaluated { settings ->
+              if (settings.rootProject.name == 'rewrite') {
+                  settings.pluginManagement.repositories.removeAll { it.name == 'codegenome' }
+                  settings.pluginManagement.resolutionStrategy.eachPlugin {
+                      if (requested.id.id.startsWith('org.openrewrite.build.') && requested.version == 'latest.release') {
+                          useVersion('2.27.4')
+                      }
+                  }
+              }
+          }
           def consumers = ['rewrite-android', 'rewrite-benchmarks', 'rewrite-csharp', 'rewrite-go',
                            'rewrite-javascript', 'rewrite-maven', 'rewrite-python', 'rewrite-scala', 'rewrite-test'] as Set
           gradle.beforeProject { p ->
@@ -79,7 +89,7 @@ jobs:
       - name: Run selected Gradle verification
         run: |
           jdks="$JAVA_HOME_8_X64,$JAVA_HOME_11_X64,$JAVA_HOME_17_X64,$JAVA_HOME_21_X64,$JAVA_HOME_25_X64"
-          args=(--no-scan --no-build-cache --console=plain --max-workers=2 --no-parallel --continue)
+          args=(--stacktrace --no-scan --no-build-cache --console=plain --max-workers=2 --no-parallel --continue)
           args+=("-Porg.gradle.java.installations.paths=$jdks" --init-script "$RUNNER_TEMP/toolchains.gradle" "$GRADLE_TASK")
           if [[ -n "$TEST_SELECTOR" ]]; then args+=(--tests "$TEST_SELECTOR"); fi
           ./gradlew "${args[@]}"
