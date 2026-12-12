@@ -7,7 +7,7 @@ on:
         description: Full build or one specific failed Gradle task
         type: string
         required: true
-        default: :rewrite-gradle:build
+        default: ':rewrite-gradle:help'
       test:
         description: Exact test selector for a targeted JVM test retry
         type: string
@@ -36,7 +36,7 @@ jobs:
           if [[ "$GRADLE_TASK" == build ]]; then
             [[ -z "$TEST_SELECTOR" ]]
           else
-            [[ "$GRADLE_TASK" =~ ^:rewrite-[a-zA-Z0-9-]+(:[a-zA-Z0-9-]+)*:(build|test|compatibilityTest|integTest|recipeCsvValidate|recipeCsvValidateContent|recipeCsvValidateCompleteness|javadoc|assemble|check|compileJava|compileTestJava|licenseMain|licenseTest|goTest|csharpTest|npmTestTypeScript|npmTestJava)$ ]]
+            [[ "$GRADLE_TASK" =~ ^:rewrite-[a-zA-Z0-9-]+(:[a-zA-Z0-9-]+)*:(help|build|test|compatibilityTest|integTest|recipeCsvValidate|recipeCsvValidateContent|recipeCsvValidateCompleteness|javadoc|assemble|check|compileJava|compileTestJava|licenseMain|licenseTest|goTest|csharpTest|npmTestTypeScript|npmTestJava)$ ]]
           fi
           df -h "$GITHUB_WORKSPACE"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
