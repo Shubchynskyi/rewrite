@@ -1,0 +1,99 @@
+name: Manual OpenRewrite build 10282
+run-name: "OpenRewrite 10282 / ${{ inputs.task }} / 1b0f9c29"
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Full build or one specific failed Gradle task
+        type: string
+        required: true
+        default: build
+      test:
+        description: Exact test selector for a targeted JVM test retry
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Shubchynskyi/rewrite'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      SOURCE_SHA: 1b0f9c2992a52eb296baa869cc8ec3661a0ef81e
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      GRADLE_TASK: ${{ inputs.task }}
+      TEST_SELECTOR: ${{ inputs.test }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Confirm source and task
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          echo "Testing $SOURCE_SHA"
+          if [[ "$GRADLE_TASK" == build ]]; then
+            [[ -z "$TEST_SELECTOR" ]]
+          else
+            [[ "$GRADLE_TASK" =~ ^:rewrite-[a-zA-Z0-9-]+(:[a-zA-Z0-9-]+)*:(test|compatibilityTest|integTest|recipeCsvValidate|recipeCsvValidateContent|recipeCsvValidateCompleteness|javadoc|assemble|check|compileJava|compileTestJava|licenseMain|licenseTest|goTest|csharpTest|npmTestTypeScript|npmTestJava)$ ]]
+          fi
+          df -h "$GITHUB_WORKSPACE"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            11
+            17
+            25
+            21
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: rewrite-go/go.mod
+          cache: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Configure Java toolchains for consumers of rewrite-java-25
+        run: |
+          cat > "$RUNNER_TEMP/toolchains.gradle" <<'GRADLE'
+          import org.gradle.api.plugins.JavaPluginExtension
+          import org.gradle.jvm.toolchain.JavaLanguageVersion
+          def consumers = ['rewrite-android', 'rewrite-benchmarks', 'rewrite-csharp', 'rewrite-go',
+                           'rewrite-javascript', 'rewrite-maven', 'rewrite-python', 'rewrite-scala', 'rewrite-test'] as Set
+          gradle.beforeProject { p ->
+              if (p.rootProject.name == 'rewrite' && consumers.contains(p.name)) {
+                  p.pluginManager.withPlugin('org.openrewrite.build.java-base') {
+                      p.extensions.getByType(JavaPluginExtension).toolchain.languageVersion.set(JavaLanguageVersion.of(25))
+                  }
+              }
+          }
+          GRADLE
+      - name: Run selected Gradle verification
+        run: |
+          jdks="$JAVA_HOME_8_X64,$JAVA_HOME_11_X64,$JAVA_HOME_17_X64,$JAVA_HOME_21_X64,$JAVA_HOME_25_X64"
+          args=(--no-scan --no-build-cache --console=plain --max-workers=2 --no-parallel --continue)
+          args+=("-Porg.gradle.java.installations.paths=$jdks" --init-script "$RUNNER_TEMP/toolchains.gradle" "$GRADLE_TASK")
+          if [[ -n "$TEST_SELECTOR" ]]; then args+=(--tests "$TEST_SELECTOR"); fi
+          ./gradlew "${args[@]}"
+      - name: Report failed suites and disk usage
+        if: always()
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          git status --short
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for report in sorted(Path('.').glob('rewrite-*/build/test-results/*/TEST-*.xml')):
+              suite = ET.parse(report).getroot()
+              if int(suite.get('failures', 0)) + int(suite.get('errors', 0)):
+                  print(report, suite.get('failures'), suite.get('errors'))
+          PY
+
