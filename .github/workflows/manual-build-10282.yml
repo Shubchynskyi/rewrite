@@ -69,9 +69,10 @@ jobs:
           gradle.settingsEvaluated { settings ->
               if (settings.rootProject.name == 'rewrite') {
                   settings.pluginManagement.repositories.removeAll { it.name == 'codegenome' }
+                  settings.pluginManagement.repositories.mavenCentral()
                   settings.pluginManagement.resolutionStrategy.eachPlugin {
                       if (requested.id.id.startsWith('org.openrewrite.build.') && requested.version == 'latest.release') {
-                          useVersion('2.27.4')
+                          useVersion('2.23.0')
                       }
                   }
               }
@@ -106,4 +107,3 @@ jobs:
               if int(suite.get('failures', 0)) + int(suite.get('errors', 0)):
                   print(report, suite.get('failures'), suite.get('errors'))
           PY
-
