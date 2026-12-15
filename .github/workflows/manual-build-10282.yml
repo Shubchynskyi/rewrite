@@ -1,0 +1,124 @@
+name: Manual OpenRewrite build PR 10497
+run-name: "OpenRewrite PR 10497 / ${{ inputs.task }} / d46a746b"
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Gradle test task or isolated C# test
+        type: string
+        required: true
+        default: ':rewrite-gradle:test'
+      test:
+        description: Exact test selector for a targeted JVM test retry
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Shubchynskyi/rewrite'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: d46a746bf6470792623a7a56c8958cd9f246e4d8
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      GRADLE_TASK: ${{ inputs.task }}
+      TEST_SELECTOR: ${{ inputs.test }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Confirm source and task
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          echo "Testing $SOURCE_SHA"
+          [[ "$GRADLE_TASK" == ":rewrite-gradle:test" ]]
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        if: inputs.task != 'csharp'
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            11
+            17
+            25
+            21
+      - name: Build jsonrpc 1.42.0 from its public release sources
+        if: inputs.task != 'csharp'
+        run: |
+          # Central's 1.0.12 lacks the typed send method and metrics tags used by rewrite-core.
+          sha=44e3396454e1eccaad6b872e8e19c7d4f31851b5
+          cd "$RUNNER_TEMP"
+          git init -q jsonrpc
+          cd jsonrpc
+          git fetch --depth=1 https://github.com/moderneinc/jsonrpc.git "$sha"
+          test "$(git rev-parse FETCH_HEAD)" = "$sha"
+          git checkout FETCH_HEAD -- src/main/java
+          echo "rootProject.name = 'jsonrpc'" > settings.gradle
+          cat > build.gradle <<'GRADLE'
+          plugins { id 'java-library' }
+          group = 'io.moderne'
+          version = '1.42.0'
+          repositories { mavenCentral() }
+          dependencies {
+              api 'org.jspecify:jspecify:1.0.1'
+              api 'io.micrometer:micrometer-core:1.18.0'
+              implementation 'org.jetbrains:annotations:26.1.0'
+              implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.21.8'
+              implementation 'com.fasterxml.jackson.module:jackson-module-parameter-names:2.21.8'
+              compileOnly 'org.projectlombok:lombok:1.18.42'
+              annotationProcessor 'org.projectlombok:lombok:1.18.42'
+          }
+          java {
+              sourceCompatibility = JavaVersion.VERSION_1_8
+              targetCompatibility = JavaVersion.VERSION_1_8
+          }
+          compileJava {
+              options.release = 8
+              options.compilerArgs.add('-parameters')
+          }
+          GRADLE
+      - name: Configure Java toolchains for consumers of rewrite-java-25
+        if: inputs.task != 'csharp'
+        run: |
+          cat > "$RUNNER_TEMP/toolchains.gradle" <<'GRADLE'
+          import org.gradle.api.plugins.JavaPluginExtension
+          import org.gradle.jvm.toolchain.JavaLanguageVersion
+          gradle.settingsEvaluated { settings ->
+              if (settings.rootProject.name == 'rewrite') {
+                  settings.pluginManagement.repositories.removeAll { it.name == 'codegenome' }
+                  settings.pluginManagement.repositories.mavenCentral()
+                  settings.pluginManagement.resolutionStrategy.eachPlugin {
+                      if (requested.id.id.startsWith('org.openrewrite.build.') && requested.version == 'latest.release') {
+                          useVersion('2.23.0')
+                      }
+                  }
+              }
+          }
+          def consumers = ['rewrite-android', 'rewrite-benchmarks', 'rewrite-csharp', 'rewrite-go',
+                           'rewrite-javascript', 'rewrite-maven', 'rewrite-python', 'rewrite-scala', 'rewrite-test'] as Set
+          gradle.beforeProject { p ->
+              if (p.rootProject.name == 'rewrite' && consumers.contains(p.name)) {
+                  p.pluginManager.withPlugin('org.openrewrite.build.java-base') {
+                      p.extensions.getByType(JavaPluginExtension).toolchain.languageVersion.set(JavaLanguageVersion.of(25))
+                  }
+              }
+          }
+          GRADLE
+      - name: Run selected Gradle verification
+        if: inputs.task != 'csharp'
+        run: |
+          jdks="$JAVA_HOME_8_X64,$JAVA_HOME_11_X64,$JAVA_HOME_17_X64,$JAVA_HOME_21_X64,$JAVA_HOME_25_X64"
+          args=(--stacktrace --no-scan --no-build-cache --console=plain --max-workers=2 --no-parallel --continue)
+          args+=(--include-build "$RUNNER_TEMP/jsonrpc" "-Porg.gradle.java.installations.paths=$jdks" --init-script "$RUNNER_TEMP/toolchains.gradle" "$GRADLE_TASK")
+          args+=(--tests "${TEST_SELECTOR:-org.openrewrite.gradle.UpgradeDependencyVersionTest}")
+          ./gradlew "${args[@]}"
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          reports = list(Path("rewrite-gradle/build/test-results/test").glob("TEST-*.xml"))
+          totals = {k: sum(int(ET.parse(r).getroot().get(k, 0)) for r in reports) for k in ("tests", "skipped", "errors", "failures")}
+          print(totals)
+          assert totals["tests"] > totals["skipped"] and not totals["failures"] and not totals["errors"]
+          PY
