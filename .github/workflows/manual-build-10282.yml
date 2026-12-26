@@ -1,0 +1,125 @@
+name: Manual Gradle module build
+run-name: "Gradle concatenated versions / ${{ inputs.task }} / de8c8154"
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Gradle module build or focused retry
+        type: string
+        required: true
+        default: ':rewrite-gradle:build'
+      test:
+        description: Exact test selector for a targeted JVM test retry
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Shubchynskyi/rewrite'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: de8c8154fb7514c9a316181aea055f2519af6da0
+      GRADLE_TASK: ${{ inputs.task }}
+      TEST_SELECTOR: ${{ inputs.test }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Confirm source and task
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          echo "Testing $SOURCE_SHA"
+          case "$GRADLE_TASK" in
+            :rewrite-gradle:build) test -z "$TEST_SELECTOR" ;;
+            :rewrite-gradle:test) test -n "$TEST_SELECTOR" ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            11
+            17
+            21
+            25
+      - name: Build jsonrpc 1.53.0 from its public release sources
+        run: |
+          # Central's 1.0.12 lacks the typed send method and metrics tags used by rewrite-core.
+          sha=44e3396454e1eccaad6b872e8e19c7d4f31851b5
+          cd "$RUNNER_TEMP"
+          git init -q jsonrpc
+          cd jsonrpc
+          git fetch --depth=1 https://github.com/moderneinc/jsonrpc.git "$sha"
+          test "$(git rev-parse FETCH_HEAD)" = "$sha"
+          git checkout FETCH_HEAD -- src/main/java
+          echo "rootProject.name = 'jsonrpc'" > settings.gradle
+          cat > build.gradle <<'GRADLE'
+          plugins { id 'java-library' }
+          group = 'io.moderne'
+          version = '1.53.0'
+          repositories { mavenCentral() }
+          dependencies {
+              api 'org.jspecify:jspecify:1.0.1'
+              api 'io.micrometer:micrometer-core:1.18.0'
+              implementation 'org.jetbrains:annotations:26.1.0'
+              implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.21.8'
+              implementation 'com.fasterxml.jackson.module:jackson-module-parameter-names:2.21.8'
+              compileOnly 'org.projectlombok:lombok:1.18.42'
+              annotationProcessor 'org.projectlombok:lombok:1.18.42'
+          }
+          java {
+              sourceCompatibility = JavaVersion.VERSION_1_8
+              targetCompatibility = JavaVersion.VERSION_1_8
+          }
+          compileJava {
+              options.release = 8
+              options.compilerArgs.add('-parameters')
+          }
+          GRADLE
+      - name: Resolve build plugins from public repositories
+        run: |
+          cat > "$RUNNER_TEMP/toolchains.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              if (settings.rootProject.name == 'rewrite') {
+                  settings.pluginManagement.repositories.removeAll { it.name == 'codegenome' }
+                  settings.pluginManagement.repositories.mavenCentral()
+                  settings.pluginManagement.resolutionStrategy.eachPlugin {
+                      if (requested.id.id.startsWith('org.openrewrite.build.') && requested.version == 'latest.release') {
+                          useVersion('2.27.4')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Run selected Gradle verification
+        run: |
+          jdks="$JAVA_HOME_8_X64,$JAVA_HOME_11_X64,$JAVA_HOME_17_X64,$JAVA_HOME_21_X64,$JAVA_HOME_25_X64"
+          args=(--stacktrace --no-scan --no-build-cache --console=plain --max-workers=2 --no-parallel --continue)
+          args+=(--include-build "$RUNNER_TEMP/jsonrpc" "-Porg.gradle.java.installations.paths=$jdks" --init-script "$RUNNER_TEMP/toolchains.gradle" "$GRADLE_TASK")
+          if [[ -n "$TEST_SELECTOR" ]]; then args+=(--tests "$TEST_SELECTOR"); fi
+          env "ORG_GRADLE_PROJECT_org.gradle.java.installations.paths=$jdks" ./gradlew "${args[@]}"
+      - name: Summarize Gradle module tests
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          reports = list(Path("rewrite-gradle/build/test-results/test").glob("TEST-*.xml"))
+          suites = [ET.parse(r).getroot() for r in reports]
+          totals = {k: sum(int(s.get(k, 0)) for s in suites) for k in ("tests", "skipped", "errors", "failures")}
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print("Source", os.environ["SOURCE_SHA"], totals, file=out)
+              for s in suites:
+                  if "AffixedVersionVariableTest" in s.get("name", ""):
+                      print(s.get("name"), s.get("tests"), "tests", file=out)
+                  for case in s.findall("testcase"):
+                      if case.find("failure") is not None or case.find("error") is not None:
+                          print(s.get("name"), case.get("name"), file=out)
+          print(totals)
+          assert totals["tests"] > totals["skipped"] and not totals["failures"] and not totals["errors"]
+          PY
