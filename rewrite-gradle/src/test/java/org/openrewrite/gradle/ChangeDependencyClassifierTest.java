@@ -476,25 +476,25 @@ class ChangeDependencyClassifierTest implements RewriteTest {
     @Test
     void worksWithDependencyDefinedInBuildScript() {
         rewriteRun(
-          spec -> spec.recipe(new ChangeDependencyClassifier("org.openrewrite", "*", "sources", "")),
+          spec -> spec.recipe(new ChangeDependencyClassifier("org.apache.commons", "commons-lang3", "sources", "")),
           buildGradle(
             """
               buildscript {
                   repositories {
-                      gradlePluginPortal()
+                      mavenCentral()
                   }
                   dependencies {
-                      classpath 'org.openrewrite:rewrite-gradle:latest.release:javadoc'
+                      classpath 'org.apache.commons:commons-lang3:3.17.0:javadoc'
                   }
               }
               """,
             """
               buildscript {
                   repositories {
-                      gradlePluginPortal()
+                      mavenCentral()
                   }
                   dependencies {
-                      classpath 'org.openrewrite:rewrite-gradle:latest.release:sources'
+                      classpath 'org.apache.commons:commons-lang3:3.17.0:sources'
                   }
               }
               """
